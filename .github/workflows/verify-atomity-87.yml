@@ -80,7 +80,7 @@ jobs:
               await page.getByRole('button', { name: /sign in|log in/i }).click();
               const table = page.getByRole('table', { name: 'Content', exact: true });
               if (collapsed) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
-              await table.getByText(longTitle, { exact: true }).waitFor();
+              await table.getByText(longTitle, { exact: true }).waitFor({ state: phase === 'before' ? 'attached' : 'visible' });
               const shot = (label) => page.screenshot({ path: path.join(evidence, phase + '-' + width + '-' + label + '.png'), animations: 'disabled' });
               await shot('list');
               const layout = await table.evaluate((element) => ({
@@ -103,15 +103,25 @@ jobs:
                 await page.waitForURL((url) => !url.searchParams.has('sort'));
               }
               if (width !== 390 && width !== 1440) return;
-              await page.getByRole('button', { name: 'Next page' }).click();
-              await page.waitForURL(/page=2/);
+              if (phase === 'before') {
+                await page.goto(app + '/content?page=2');
+                if (collapsed) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
+              } else {
+                await page.getByRole('button', { name: 'Next page' }).click();
+                await page.waitForURL(/page=2/);
+              }
               await page.getByText('2 / 2', { exact: true }).waitFor();
               await shot('page-2');
               if (phase === 'after') {
                 await page.getByLabel('Filter by status').selectOption('DRAFT');
                 await page.waitForURL(/status=DRAFT/);
               }
-              await page.getByRole('searchbox', { name: 'Search content' }).fill('no matching atomity verification item xyz');
+              if (phase === 'before') {
+                await page.goto(app + '/content?q=atomity-verification-no-matches-xyz');
+                if (collapsed) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
+              } else {
+                await page.getByRole('searchbox', { name: 'Search content' }).fill('no matching atomity verification item xyz');
+              }
               await page.getByText('Nothing matches', { exact: true }).waitFor();
               await shot('empty');
               if (phase === 'after') {
@@ -163,4 +173,4 @@ jobs:
         with:
           name: atomity-87-viewport-evidence
           path: evidence/*.png
-          retention-days: 1
+          retention-days: 14
