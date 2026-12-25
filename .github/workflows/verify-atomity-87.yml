@@ -1,0 +1,166 @@
+name: Atomity issue 87 verification
+on:
+  push:
+    branches: [verify/atomity-87]
+permissions:
+  contents: read
+jobs:
+  frontend:
+    name: Frontend checks on c20c6b0
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c20c6b0abf15d2c3248104f048b337fa7e19d5f0
+          persist-credentials: false
+      - run: git rev-parse --short HEAD
+      - run: make docker-check
+  browser:
+    name: CMS before and after in Chromium
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c471510bf4904674ce96070fc35c7094e07d9d7e
+          path: before
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c20c6b0abf15d2c3248104f048b337fa7e19d5f0
+          path: after
+          persist-credentials: false
+      - name: Install Chromium and prepare browser checks
+        run: |
+          npm install --prefix "$RUNNER_TEMP/atomity-browser" --no-audit --no-fund playwright@1.56.0
+          "$RUNNER_TEMP/atomity-browser/node_modules/.bin/playwright" install --with-deps chromium
+          mkdir -p "$GITHUB_WORKSPACE/evidence"
+          cat > "$RUNNER_TEMP/atomity-browser/verify.cjs" <<'JS'
+          const { chromium } = require('playwright');
+          const assert = require('node:assert/strict');
+          const os = require('node:os');
+          const path = require('node:path');
+          const phase = process.argv[2];
+          const app = 'http://127.0.0.1:3000';
+          const api = 'http://127.0.0.1:8080/api/v1';
+          const evidence = path.join(process.env.GITHUB_WORKSPACE, 'evidence');
+          const credentials = { email: 'admin@example.com', password: 'admin' };
+          const longTitle = 'Verification item 12: A long editorial title that needs to wrap at a narrow width';
+          const cases = [[360, 800, true], [390, 844, true], [768, 1024, false], [1440, 900, false]];
+
+          async function seed() {
+            const login = await fetch(api + '/auth/login', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(credentials),
+            });
+            assert.equal(login.status, 200, 'Local fixture login');
+            const token = (await login.json()).data.token;
+            for (let index = 1; index <= 12; index++) {
+              const draft = await fetch(api + '/posts', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+                body: JSON.stringify({
+                  type: 'news', title: index === 12 ? longTitle : 'Verification item ' + index,
+                  slug: 'atomity-87-fixture-' + index, excerpt: 'Local layout fixture', fields: {},
+                  content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Verification fixture.' }] }] },
+                }),
+              });
+              assert.equal(draft.status, 201, 'Create local draft ' + index);
+            }
+          }
+
+          async function capture(browser, width, height, collapsed) {
+            const context = await browser.newContext({ viewport: { width, height } });
+            try {
+              const page = await context.newPage();
+              page.setDefaultTimeout(12000);
+              await page.goto(app + '/content');
+              await page.locator('input[type=email], input[name=email]').first().fill(credentials.email);
+              await page.locator('input[type=password]').fill(credentials.password);
+              await page.getByRole('button', { name: /sign in|log in/i }).click();
+              const table = page.getByRole('table', { name: 'Content', exact: true });
+              await table.getByText(longTitle, { exact: true }).waitFor();
+              if (collapsed) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
+              const shot = (label) => page.screenshot({ path: path.join(evidence, phase + '-' + width + '-' + label + '.png'), animations: 'disabled' });
+              await shot('list');
+              const layout = await table.evaluate((element) => ({
+                table: element.getBoundingClientRect().width,
+                container: element.parentElement.getBoundingClientRect().width,
+              }));
+              const columns = await table.getByRole('columnheader').count();
+              console.log(phase, width, JSON.stringify({ ...layout, columns }));
+              if (phase === 'after') {
+                assert.ok(layout.table <= layout.container + 1, 'Table fits at ' + width);
+                assert.equal(columns, width === 1440 ? 4 : 2, 'Accessible columns at ' + width);
+                const newContent = page.getByRole('button', { name: 'New content', exact: true }).first();
+                const button = await newContent.boundingBox();
+                assert.ok(button && button.x + button.width <= width + 1, 'New content fits at ' + width);
+                await newContent.click();
+                await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+                await table.getByRole('button', { name: 'Title', exact: true }).click();
+                await page.waitForURL(/sort=title/);
+                await table.getByRole('button', { name: 'Updated', exact: true }).click();
+                await page.waitForURL((url) => !url.searchParams.has('sort'));
+              }
+              if (width !== 390 && width !== 1440) return;
+              await page.getByRole('button', { name: 'Next page' }).click();
+              await page.waitForURL(/page=2/);
+              await page.getByText('2 / 2', { exact: true }).waitFor();
+              await shot('page-2');
+              if (phase === 'after') {
+                await page.getByLabel('Filter by status').selectOption('DRAFT');
+                await page.waitForURL(/status=DRAFT/);
+              }
+              await page.getByRole('searchbox', { name: 'Search content' }).fill('no matching atomity verification item xyz');
+              await page.getByText('Nothing matches', { exact: true }).waitFor();
+              await shot('empty');
+              if (phase === 'after') {
+                await page.getByRole('button', { name: 'Clear filters' }).click();
+                const row = table.locator('tbody tr[tabindex="0"]').first();
+                await row.focus();
+                await row.press('Enter');
+                await page.waitForURL(/\/content\/[^?]+/);
+              }
+            } finally {
+              await context.close();
+            }
+          }
+
+          (async () => {
+            if (phase === 'before') await seed();
+            const browser = await chromium.launch();
+            try {
+              console.log('Chromium', browser.version(), 'OS:', os.platform(), os.release());
+              const errors = [];
+              for (const [width, height, collapsed] of cases) {
+                try { await capture(browser, width, height, collapsed); }
+                catch (error) { console.error(width, error.message); errors.push(error); }
+              }
+              if (errors.length) throw new AggregateError(errors, phase + ' viewport checks failed');
+            } finally {
+              await browser.close();
+            }
+          })().catch((error) => { console.error(error); process.exitCode = 1; });
+          JS
+      - name: Start baseline CMS and capture before screenshots
+        working-directory: before
+        run: |
+          git rev-parse --short HEAD
+          docker compose up -d --build --wait --wait-timeout 240
+          make demo
+          node "$RUNNER_TEMP/atomity-browser/verify.cjs" before
+      - name: Start patched CMS and verify the task
+        if: '!cancelled()'
+        working-directory: after
+        run: |
+          git rev-parse --short HEAD
+          docker compose up -d --build --wait --wait-timeout 240
+          make demo
+          node "$RUNNER_TEMP/atomity-browser/verify.cjs" after
+      - name: Save viewport evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: atomity-87-viewport-evidence
+          path: evidence/*.png
+          retention-days: 1
