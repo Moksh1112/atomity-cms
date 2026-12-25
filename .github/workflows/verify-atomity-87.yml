@@ -79,8 +79,8 @@ jobs:
               await page.locator('input[type=password]').fill(credentials.password);
               await page.getByRole('button', { name: /sign in|log in/i }).click();
               const table = page.getByRole('table', { name: 'Content', exact: true });
-              await table.getByText(longTitle, { exact: true }).waitFor();
               if (collapsed) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
+              await table.getByText(longTitle, { exact: true }).waitFor();
               const shot = (label) => page.screenshot({ path: path.join(evidence, phase + '-' + width + '-' + label + '.png'), animations: 'disabled' });
               await shot('list');
               const layout = await table.evaluate((element) => ({
